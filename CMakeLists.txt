@@ -13,6 +13,7 @@ add_library(bitcask
     src/record.cpp
     src/file.cpp
     src/storage.cpp
+    src/db.cpp
 )
 target_include_directories(bitcask PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
@@ -41,7 +42,11 @@ if(BITCASK_BUILD_TESTS)
     add_executable(storage_test tests/storage_test.cpp)
     target_link_libraries(storage_test PRIVATE bitcask GTest::gtest_main)
 
+    add_executable(db_test tests/db_test.cpp)
+    target_link_libraries(db_test PRIVATE bitcask GTest::gtest_main)
+
     include(GoogleTest)
     gtest_discover_tests(record_test)
     gtest_discover_tests(storage_test)
+    gtest_discover_tests(db_test)
 endif()

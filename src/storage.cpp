@@ -38,8 +38,8 @@ bool Storage::openFile(uint64_t fileId, File* out) const {
     return out->open(dataFilePath(dir_, fileId));
 }
 
-uint64_t Storage::findMaxDataFileId() const {
-    uint64_t maxId = 0;
+std::vector<uint64_t> Storage::listDataFileIds() const {
+    std::vector<uint64_t> ids;
     std::error_code ec;
     fs::directory_iterator it(dir_, ec);
     const fs::directory_iterator end;
@@ -60,13 +60,41 @@ uint64_t Storage::findMaxDataFileId() const {
             size_t consumed = 0;
             const uint64_t id = std::stoull(stem, &consumed);
             if (consumed == stem.size()) { // 整个文件名都是数字
-                maxId = std::max(maxId, id);
+                ids.push_back(id);
             }
         } catch (const std::exception&) {
             // 忽略无法解析为数字的文件名
         }
     }
-    return maxId;
+    std::sort(ids.begin(), ids.end());
+    return ids;
+}
+
+uint64_t Storage::findMaxDataFileId() const {
+    const std::vector<uint64_t> ids = listDataFileIds();
+    return ids.empty() ? 0 : ids.back();
+}
+
+size_t Storage::readRaw(uint64_t fileId, uint64_t offset, void* buf, size_t len) {
+    if (fileId == activeFileId_ && active_.isOpen()) {
+        return active_.readAt(offset, buf, len);
+    }
+    File f;
+    if (!openFile(fileId, &f)) {
+        return 0;
+    }
+    return f.readAt(offset, buf, len);
+}
+
+uint64_t Storage::fileSize(uint64_t fileId) const {
+    if (fileId == activeFileId_ && active_.isOpen()) {
+        return active_.size();
+    }
+    File f;
+    if (!openFile(fileId, &f)) {
+        return 0;
+    }
+    return f.size();
 }
 
 bool Storage::append(const std::vector<uint8_t>& bytes, Position* pos) {

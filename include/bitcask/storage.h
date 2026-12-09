@@ -59,6 +59,16 @@ public:
     // 数据目录路径。
     const std::string& dir() const { return dir_; }
 
+    // 数据目录下所有数据文件编号（升序）。
+    std::vector<uint64_t> listDataFileIds() const;
+
+    // 数据文件 fileId 的大小（字节）；文件不存在返回 0。
+    uint64_t fileSize(uint64_t fileId) const;
+
+    // 读取文件 fileId 中 [offset, offset+len) 的原始字节，返回实际读取字节数。
+    // 供崩溃恢复等场景顺序扫描数据文件使用（不要求先知道记录内容）。
+    size_t readRaw(uint64_t fileId, uint64_t offset, void* buf, size_t len);
+
 private:
     // 打开（不存在则创建）编号为 fileId 的数据文件。
     bool openFile(uint64_t fileId, File* out) const;
