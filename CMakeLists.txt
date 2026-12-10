@@ -24,6 +24,10 @@ else()
     target_compile_options(bitcask PRIVATE -Wall -Wextra)
 endif()
 
+# 基准测试工具
+add_executable(bench bench/bench.cpp)
+target_link_libraries(bench PRIVATE bitcask)
+
 # 测试
 if(BITCASK_BUILD_TESTS)
     enable_testing()

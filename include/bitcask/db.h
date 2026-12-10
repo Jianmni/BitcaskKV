@@ -17,15 +17,20 @@
 // Compaction：见 compact()。把 append-only 产生的垃圾（被覆盖的旧值、tombstone）
 // 通过合并回收：每个 key 只保留最新值、丢弃 tombstone，并生成 hint 文件。
 //
-// 并发：keydir 用 std::shared_mutex 保护。
-//   - Get：共享锁查 keydir，拿到 Position 后立即释放锁再去读磁盘
-//          （Position 不可变，读字节无需持锁）。
-//   - Put/Delete：独占锁串行化「追加 + 更新 keydir」。
-//   - compact：独占锁（停写合并）。
+// 并发：两把锁配合。
+//   - appendMu_（std::mutex）：串行化磁盘追加（active file 只有一个写入者）。
+//     put/del 在 appendMu_ 下完成「追加 + 刷盘」，读线程不碰这把锁，
+//     因此读不会被慢速的磁盘写 / fsync 阻塞。
+//   - mu_（std::shared_mutex）：保护 keydir_，并协调 compact 的文件删除。
+//     Get 在整个「查找 + 读磁盘」期间持共享锁（多个读并发）；
+//     持锁读磁盘是为了让 compact 的独占锁等待在途的读完成后再删文件。
+//   - put/del 追加完成后，仅短暂持 mu_ 独占锁发布索引（顺序与追加顺序一致）。
+//   - compact：先 appendMu_ 再 mu_ 独占锁（与 put 同序，避免死锁）。
 
 #include "bitcask/storage.h"
 
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <string>
@@ -81,6 +86,7 @@ private:
 
     std::unordered_map<std::string, Position> keydir_;
     mutable std::shared_mutex mu_;
+    std::mutex appendMu_;
 };
 
 } // namespace bitcask

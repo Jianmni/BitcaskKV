@@ -1,10 +1,13 @@
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "bitcask/db.h"
 
@@ -206,6 +209,88 @@ TEST_F(DBTest, CompactWritesHintFiles) {
         EXPECT_EQ(db.get("a"), std::optional<std::string>("1"));
         EXPECT_EQ(db.get("b"), std::optional<std::string>("2"));
     }
+}
+
+// ---- M5: 并发 ----
+
+TEST_F(DBTest, ConcurrentPutDistinctKeys) {
+    Options opts;
+    opts.syncOnWrite = false; // 并发测试关闭刷盘，避免 fsync 拖慢
+    DB db(opts);
+    ASSERT_TRUE(db.open(dir_));
+
+    const int kThreads = 8;
+    const int kKeysPerThread = 500;
+    std::atomic<bool> ok{true};
+    std::vector<std::thread> threads;
+
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&db, &ok, t]() {
+            for (int i = 0; i < kKeysPerThread; ++i) {
+                const std::string key =
+                    "t" + std::to_string(t) + "_k" + std::to_string(i);
+                const std::string value =
+                    "v" + std::to_string(t) + "_" + std::to_string(i);
+                if (!db.put(key, value)) {
+                    ok = false;
+                }
+            }
+        });
+    }
+    for (auto& th : threads) {
+        th.join();
+    }
+    ASSERT_TRUE(ok.load());
+
+    for (int t = 0; t < kThreads; ++t) {
+        for (int i = 0; i < kKeysPerThread; ++i) {
+            const std::string key =
+                "t" + std::to_string(t) + "_k" + std::to_string(i);
+            const std::string value =
+                "v" + std::to_string(t) + "_" + std::to_string(i);
+            EXPECT_EQ(db.get(key), std::optional<std::string>(value));
+        }
+    }
+}
+
+TEST_F(DBTest, ConcurrentReadsSeeWholeValues) {
+    Options opts;
+    opts.syncOnWrite = false;
+    DB db(opts);
+    ASSERT_TRUE(db.open(dir_));
+
+    const std::string key = "k";
+    ASSERT_TRUE(db.put(key, "AAAA")); // 先写入一个完整值
+
+    const int kIters = 3000;
+    std::atomic<bool> stop{false};
+    std::thread writer([&db, &stop, &key]() {
+        for (int i = 0; i < kIters; ++i) {
+            db.put(key, (i % 2 == 0) ? "AAAA" : "BBBB");
+        }
+        stop = true;
+    });
+
+    std::atomic<bool> ok{true};
+    std::vector<std::thread> readers;
+    for (int r = 0; r < 4; ++r) {
+        readers.emplace_back([&db, &stop, &ok, &key]() {
+            while (!stop.load()) {
+                const auto v = db.get(key);
+                // 读到的必须是完整值（旧值或新值），不能是残缺/混合值
+                if (v.has_value() && *v != "AAAA" && *v != "BBBB") {
+                    ok = false;
+                    break;
+                }
+            }
+        });
+    }
+
+    writer.join();
+    for (auto& th : readers) {
+        th.join();
+    }
+    EXPECT_TRUE(ok.load());
 }
 
 } // namespace

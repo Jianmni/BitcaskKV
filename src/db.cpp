@@ -74,20 +74,24 @@ bool DB::put(const std::string& key, const std::string& value) {
     r.key = key;
     r.value = value;
     r.deleted = false;
-
     const std::vector<uint8_t> bytes = encodeRecord(r);
 
     Position pos;
     {
-        std::unique_lock<std::shared_mutex> lock(mu_);
+        // 追加必须串行；持 appendMu_ 期间只做磁盘写，读线程不受影响。
+        std::lock_guard<std::mutex> appendLock(appendMu_);
         if (!storage_.append(bytes, &pos)) {
             return false;
         }
-        keydir_[key] = pos;
-    }
-
-    if (options_.syncOnWrite) {
-        return storage_.sync();
+        {
+            // 追加完成后，短暂持 mu_ 独占锁发布索引。
+            // 保持 appendMu_ 不释放，保证「追加顺序 == keydir 发布顺序」。
+            std::unique_lock<std::shared_mutex> keydirLock(mu_);
+            keydir_[key] = pos;
+        }
+        if (options_.syncOnWrite && !storage_.sync()) {
+            return false;
+        }
     }
     return true;
 }
@@ -97,34 +101,35 @@ bool DB::del(const std::string& key) {
     r.timestamp = nowMicros();
     r.key = key;
     r.deleted = true;
-
     const std::vector<uint8_t> bytes = encodeRecord(r);
 
     Position pos;
     {
-        std::unique_lock<std::shared_mutex> lock(mu_);
+        std::lock_guard<std::mutex> appendLock(appendMu_);
         if (!storage_.append(bytes, &pos)) {
             return false;
         }
-        keydir_.erase(key);
-    }
-
-    if (options_.syncOnWrite) {
-        return storage_.sync();
+        {
+            std::unique_lock<std::shared_mutex> keydirLock(mu_);
+            keydir_.erase(key);
+        }
+        if (options_.syncOnWrite && !storage_.sync()) {
+            return false;
+        }
     }
     return true;
 }
 
 std::optional<std::string> DB::get(const std::string& key) {
-    Position pos;
-    {
-        std::shared_lock<std::shared_mutex> lock(mu_);
-        const auto it = keydir_.find(key);
-        if (it == keydir_.end()) {
-            return std::nullopt;
-        }
-        pos = it->second;
-    } // 拿到 Position 后立即释放锁，磁盘读不持锁
+    // 整个「查找 + 读磁盘」期间持共享锁：多个读可并发，
+    // 且让 compact 的独占锁等待在途读完成后才删除文件。
+    std::shared_lock<std::shared_mutex> lock(mu_);
+
+    const auto it = keydir_.find(key);
+    if (it == keydir_.end()) {
+        return std::nullopt;
+    }
+    const Position pos = it->second;
 
     std::vector<uint8_t> buf;
     if (!storage_.read(pos, &buf)) {
@@ -146,8 +151,9 @@ void DB::close() {
 }
 
 bool DB::compact() {
-    // 全量合并（停写）：持写锁阻塞读写，封存 active file 后重写所有文件。
-    std::unique_lock<std::shared_mutex> lock(mu_);
+    // 全量合并（停写）：先 appendMu_ 再 mu_ 独占锁（与 put 同序），全程阻塞读写。
+    std::lock_guard<std::mutex> appendLock(appendMu_);
+    std::unique_lock<std::shared_mutex> keydirLock(mu_);
 
     storage_.seal(); // 关闭 active file，使其也变成 immutable 参与合并
 
