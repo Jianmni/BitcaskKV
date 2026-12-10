@@ -69,6 +69,15 @@ public:
     // 供崩溃恢复等场景顺序扫描数据文件使用（不要求先知道记录内容）
     size_t readRaw(uint64_t fileId, uint64_t offset, void* buf, size_t len);
 
+    // 封存 active file：关闭其句柄，使其变为 immutable（供合并使用）
+    void seal();
+
+    // 关闭当前 active file，并把编号为 fileId 的文件设为新的 active file
+    bool reopenActive(uint64_t fileId);
+
+    // 数据文件 fileId 的完整路径（{dir}/{fileId}.data）
+    std::string filePath(uint64_t fileId) const;
+
 private:
     // 打开（不存在则创建）编号为 fileId 的数据文件
     bool openFile(uint64_t fileId, File* out) const;

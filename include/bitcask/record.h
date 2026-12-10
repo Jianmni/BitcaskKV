@@ -10,6 +10,9 @@ namespace bitcask {
 // valsz 取 -1 表示删除墓碑（tombstone），此时不写入 value 部分
 inline constexpr int32_t kTombstone = -1;
 
+// 记录头部固定字节数：crc(4) + tstamp(8) + keysz(4) + valsz(4)
+inline constexpr size_t kRecordHeaderSize = 4 + 8 + 4 + 4;
+
 // 磁盘上的单条记录：
 //   CRC(4B) | tstamp(8B) | keysz(4B) | valsz(4B) | key | value
 // CRC 覆盖从 tstamp 到 value 结尾的所有字节。

@@ -14,6 +14,7 @@ add_library(bitcask
     src/file.cpp
     src/storage.cpp
     src/db.cpp
+    src/hint.cpp
 )
 target_include_directories(bitcask PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -103,6 +104,107 @@ TEST_F(DBTest, RecoverAcrossMultipleFiles) {
         EXPECT_EQ(db.get("k"), std::optional<std::string>(std::string(16, 'b')));
         EXPECT_EQ(db.get("other"),
                   std::optional<std::string>(std::string(16, 'c')));
+    }
+}
+
+// ---- M4: Compaction / Hint File ----
+
+int countDataFiles(const std::string& dir) {
+    int n = 0;
+    for (const auto& e : fs::directory_iterator(dir)) {
+        if (e.is_regular_file() && e.path().extension() == ".data") {
+            ++n;
+        }
+    }
+    return n;
+}
+
+int countHintFiles(const std::string& dir) {
+    int n = 0;
+    for (const auto& e : fs::directory_iterator(dir)) {
+        if (e.is_regular_file() && e.path().extension() == ".hint") {
+            ++n;
+        }
+    }
+    return n;
+}
+
+uint64_t totalDataBytes(const std::string& dir) {
+    uint64_t total = 0;
+    for (const auto& e : fs::directory_iterator(dir)) {
+        if (e.is_regular_file() && e.path().extension() == ".data") {
+            total += fs::file_size(e.path());
+        }
+    }
+    return total;
+}
+
+TEST_F(DBTest, CompactPreservesDataAcrossReopen) {
+    Options opts;
+    opts.maxFileSize = 32;
+    {
+        DB db(opts);
+        ASSERT_TRUE(db.open(dir_));
+        for (int i = 0; i < 20; ++i) {
+            ASSERT_TRUE(db.put("key" + std::to_string(i),
+                               std::string(16, static_cast<char>('a' + i))));
+        }
+        ASSERT_TRUE(db.put("key0", "NEW")); // 覆盖
+        ASSERT_TRUE(db.del("key1"));        // 删除
+
+        ASSERT_TRUE(db.compact());
+
+        EXPECT_EQ(db.get("key0"), std::optional<std::string>("NEW"));
+        EXPECT_EQ(db.get("key1"), std::nullopt);
+        EXPECT_EQ(db.get("key2"),
+                  std::optional<std::string>(std::string(16, 'c')));
+    }
+    {
+        Options opts;
+        opts.maxFileSize = 32;
+        DB db(opts);
+        ASSERT_TRUE(db.open(dir_)); // 重启：走合并文件 + hint 恢复
+        EXPECT_EQ(db.get("key0"), std::optional<std::string>("NEW"));
+        EXPECT_EQ(db.get("key1"), std::nullopt);
+        EXPECT_EQ(db.get("key2"),
+                  std::optional<std::string>(std::string(16, 'c')));
+    }
+}
+
+TEST_F(DBTest, CompactReclaimsSpace) {
+    Options opts;
+    opts.maxFileSize = 1ull << 30; // 1GB，不轮转
+    DB db(opts);
+    ASSERT_TRUE(db.open(dir_));
+
+    ASSERT_TRUE(db.put("k", std::string(4096, 'x')));
+    ASSERT_TRUE(db.put("k", "small")); // 旧的大 value 变垃圾
+    ASSERT_TRUE(db.del("k"));          // 小 value 也变垃圾
+
+    const uint64_t sizeBefore = totalDataBytes(dir_);
+    ASSERT_TRUE(db.compact());
+    const uint64_t sizeAfter = totalDataBytes(dir_);
+
+    EXPECT_LT(sizeAfter, sizeBefore); // 垃圾被回收，磁盘占用变小
+    EXPECT_EQ(db.get("k"), std::nullopt);
+}
+
+TEST_F(DBTest, CompactWritesHintFiles) {
+    Options opts;
+    opts.maxFileSize = 1ull << 30;
+    {
+        DB db(opts);
+        ASSERT_TRUE(db.open(dir_));
+        ASSERT_TRUE(db.put("a", "1"));
+        ASSERT_TRUE(db.put("b", "2"));
+        ASSERT_TRUE(db.compact());
+        EXPECT_GT(countHintFiles(dir_), 0);
+    }
+    {
+        DB db(opts);
+        ASSERT_TRUE(db.open(dir_)); // 用 hint 恢复
+        EXPECT_EQ(db.get("a"), std::optional<std::string>("1"));
+        EXPECT_EQ(db.get("b"), std::optional<std::string>("2"));
     }
 }
 

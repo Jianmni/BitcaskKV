@@ -97,6 +97,20 @@ uint64_t Storage::fileSize(uint64_t fileId) const {
     return f.size();
 }
 
+void Storage::seal() {
+    active_.close();
+}
+
+bool Storage::reopenActive(uint64_t fileId) {
+    active_.close();
+    activeFileId_ = fileId;
+    return openFile(activeFileId_, &active_);
+}
+
+std::string Storage::filePath(uint64_t fileId) const {
+    return dataFilePath(dir_, fileId);
+}
+
 bool Storage::append(const std::vector<uint8_t>& bytes, Position* pos) {
     if (!active_.isOpen()) {
         return false;
